@@ -1,0 +1,6 @@
+{
+  "name": "돋움 — 학습 상담 챗봇 웹 서비스",
+  "description": "학습 고민이 생길 때 바로 묻고 답을 찾는 온라인 학습 상담 챗봇 웹 서비스입니다.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
