@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { fetchChatHistory, resetChatHistory, streamChatMessage } from '../lib/api';
+import { fetchChatHistory, resetChatHistory, sendChatMessage } from '../lib/api';
 import type { ChatMessage, PageKey, UserProfile } from '../types';
 
 interface ChatbotPageProps {
@@ -21,7 +21,6 @@ export function ChatbotPage({ user, onNavigate }: ChatbotPageProps) {
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [inputValue, setInputValue] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [streamingText, setStreamingText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -52,7 +51,7 @@ export function ChatbotPage({ user, onNavigate }: ChatbotPageProps) {
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streamingText, isSending]);
+  }, [messages, isSending]);
 
   const handleReset = async () => {
     if (isSending) return;
@@ -74,7 +73,6 @@ export function ChatbotPage({ user, onNavigate }: ChatbotPageProps) {
     if (!trimmed || isSending) return;
 
     setErrorMessage(null);
-    const historySnapshot = messages.map((m) => ({ role: m.role, text: m.text }));
     const optimisticUserMsg: ChatMessage = {
       id: `local-user-${Date.now()}`,
       role: 'user',
@@ -85,34 +83,21 @@ export function ChatbotPage({ user, onNavigate }: ChatbotPageProps) {
     setMessages((prev) => [...prev, optimisticUserMsg]);
     setInputValue('');
     setIsSending(true);
-    setStreamingText('');
 
     try {
-      let accumulated = '';
-      const result = await streamChatMessage(
-        trimmed,
-        historySnapshot,
-        (delta) => {
-          accumulated += delta;
-          setStreamingText(accumulated);
-        },
-        user?.name,
-      );
-
-      const finalBotMsg: ChatMessage = {
+      const result = await sendChatMessage(trimmed);
+      const botMsg: ChatMessage = {
         id: `local-bot-${Date.now()}`,
         role: 'model',
-        text: result.text || accumulated,
+        text: result.answer,
         timestamp: result.timestamp || formatNowKorean(),
       };
-      setMessages((prev) => [...prev, finalBotMsg]);
-      setStreamingText('');
+      setMessages((prev) => [...prev, botMsg]);
     } catch (err) {
-      setStreamingText('');
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : '답변을 생성하는 중 문제가 발생했습니다. 잠시 후 다시 시도해 주세요.',
+          : '서버와의 통신 중 알 수 없는 오류가 발생했습니다.',
       );
     } finally {
       setIsSending(false);
@@ -172,7 +157,7 @@ export function ChatbotPage({ user, onNavigate }: ChatbotPageProps) {
             <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
               error
             </span>
-            <p className="font-body text-body-sm">{errorMessage}</p>
+            <p className="font-body text-body-sm break-all">{errorMessage}</p>
           </div>
           <button
             type="button"
@@ -196,6 +181,19 @@ export function ChatbotPage({ user, onNavigate }: ChatbotPageProps) {
           </div>
         ) : (
           <>
+            {messages.length === 0 && !isSending && (
+              <div className="flex-1 flex flex-col items-center justify-center text-center gap-gutter-sm text-light-on-surface-variant">
+                <span className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-light-secondary-container text-light-on-secondary-container">
+                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    forum
+                  </span>
+                </span>
+                <p className="font-body text-body-md">
+                  궁금한 학습 고민이나 질문을 입력하고 메시지 보내기를 눌러 주세요.
+                </p>
+              </div>
+            )}
+
             {messages.map((msg) =>
               msg.role === 'model' ? (
                 <div key={msg.id} className="flex flex-col items-start gap-gutter-xs max-w-2xl">
@@ -250,12 +248,12 @@ export function ChatbotPage({ user, onNavigate }: ChatbotPageProps) {
                     돋움 상담봇
                   </span>
                   <span className="font-label text-label-sm text-light-on-surface-variant">
-                    작성 중
+                    응답 대기 중
                   </span>
                 </div>
                 <div className="px-gutter-md py-3 rounded-md bg-light-surface-container-low text-light-on-surface">
-                  <p className="font-body text-body-md text-pretty whitespace-pre-wrap">
-                    {streamingText || '학습 고민을 바탕으로 답변을 정리하고 있습니다...'}
+                  <p className="font-body text-body-md text-light-on-surface-variant">
+                    답변을 불러오고 있습니다...
                   </p>
                 </div>
               </div>

@@ -49,28 +49,6 @@ function formatKoreanTime(date = new Date()): string {
   return `${period} ${hour12}:${minutes}`;
 }
 
-export function getGuestPreviewMessages(): ChatMessage[] {
-  return [
-    {
-      id: 'seed-1',
-      role: 'model',
-      text: '안녕하세요, 김서연님. 돋움 학습 상담 챗봇입니다. 오늘 어떤 학습 고민이나 계획에 대해 상담하고 싶으신가요?',
-      timestamp: '오후 6:24',
-    },
-    {
-      id: 'seed-2',
-      role: 'user',
-      text: '전공 과목 개념 정리는 끝냈는데, 문제 풀이에 들어가면 시간이 부족해서 자꾸 실수를 해요. 어떻게 연습해야 할까요?',
-      timestamp: '오후 6:25',
-    },
-    {
-      id: 'seed-3',
-      role: 'model',
-      text: '개념 이해가 끝난 상태라면 한 번에 많은 문제를 풀기보다 5~10문제 단위로 시간을 재며 풀이 속도를 점검하는 방법이 효과적입니다. 틀린 문제는 개념 부족인지 시간 압박 때문인지 나누어 기록해 보세요.',
-      timestamp: '오후 6:25',
-    },
-  ];
-}
 
 function mapAuthError(err: unknown): string {
   if (typeof err === 'object' && err !== null && 'code' in err) {
@@ -393,7 +371,7 @@ export async function fetchChatHistory(): Promise<{
   if (!fbUser) {
     return {
       authenticated: false,
-      messages: getGuestPreviewMessages(),
+      messages: [],
     };
   }
 
@@ -433,14 +411,7 @@ export async function fetchChatHistory(): Promise<{
 export async function resetChatHistory(userName?: string): Promise<ChatMessage[]> {
   const fbUser = auth.currentUser;
   if (!fbUser) {
-    return [
-      {
-        id: `guest-reset-${Date.now()}`,
-        role: 'model',
-        text: '안녕하세요. 돋움 학습 상담 챗봇입니다. 오늘 어떤 학습 고민이나 계획에 대해 상담하고 싶으신가요?',
-        timestamp: formatKoreanTime(),
-      },
-    ];
+    return [];
   }
 
   const uid = fbUser.uid;
@@ -494,73 +465,61 @@ export async function saveChatMessageToFirestore(
   }
 }
 
-export async function streamChatMessage(
-  message: string,
-  history: Array<{ role: 'user' | 'model'; text: string }>,
-  onChunk: (delta: string) => void,
-  userName?: string,
-): Promise<{ text: string; timestamp: string }> {
-  const res = await fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, history, userName }),
-  });
+const CHAT_ENDPOINT = 'https://justify-persevere-courier.ngrok-free.dev/mentor/chat';
+
+export async function sendChatMessage(
+  question: string,
+): Promise<{ answer: string; timestamp: string }> {
+  let res: Response;
+  try {
+    res = await fetch(CHAT_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'ngrok-skip-browser-warning': 'true',
+      },
+      body: JSON.stringify({
+        session_id: 'student_1',
+        question,
+      }),
+    });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`통신 오류가 발생했습니다: ${reason}`);
+  }
 
   if (!res.ok) {
-    const errData = await res.json().catch(() => ({}));
-    const errMsg =
-      typeof (errData as { error?: unknown }).error === 'string'
-        ? (errData as { error: string }).error
-        : '상담 답변을 요청하는 중 오류가 발생했습니다.';
-    throw new Error(errMsg);
+    const errText = await res.text().catch(() => '');
+    const detail = errText.trim() ? ` - ${errText.trim().slice(0, 160)}` : '';
+    throw new Error(
+      `서버 오류가 발생했습니다 (HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''})${detail}`,
+    );
   }
 
-  if (!res.body) {
-    throw new Error('응답 스트림을 읽을 수 없습니다.');
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`응답 JSON 파싱 오류: ${reason}`);
   }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-  let finalResult: { text: string; timestamp: string } | null = null;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const events = buffer.split('\n\n');
-    buffer = events.pop() ?? '';
-
-    for (const rawEvent of events) {
-      const line = rawEvent.split('\n').find((l) => l.startsWith('data: '));
-      if (!line) continue;
-      const jsonStr = line.slice(6).trim();
-      if (!jsonStr) continue;
-
-      const parsed = JSON.parse(jsonStr) as
-        | { type: 'chunk'; text: string }
-        | { type: 'done'; text: string; timestamp: string }
-        | { type: 'error'; error: string };
-
-      if (parsed.type === 'chunk') {
-        onChunk(parsed.text);
-      } else if (parsed.type === 'error') {
-        throw new Error(parsed.error);
-      } else if (parsed.type === 'done') {
-        finalResult = { text: parsed.text, timestamp: parsed.timestamp };
-      }
-    }
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    !('answer' in data) ||
+    typeof (data as { answer: unknown }).answer !== 'string'
+  ) {
+    throw new Error('응답 데이터에 answer 필드가 없습니다.');
   }
 
-  if (!finalResult) {
-    throw new Error('상담 답변 수신이 완료되지 않았습니다. 다시 시도해 주세요.');
+  const answer = (data as { answer: string }).answer;
+  const timestamp = formatKoreanTime();
+
+  if (auth.currentUser && answer.trim()) {
+    await saveChatMessageToFirestore('user', question, timestamp);
+    await saveChatMessageToFirestore('model', answer, timestamp);
   }
 
-  if (auth.currentUser) {
-    await saveChatMessageToFirestore('user', message, formatKoreanTime());
-    await saveChatMessageToFirestore('model', finalResult.text, finalResult.timestamp);
-  }
-
-  return finalResult;
+  return { answer, timestamp };
 }
